@@ -226,6 +226,38 @@ in
   rustBuilderUnit =
     assert lib.assertMsg (failures == [ ]) (builtins.toJSON failures);
     pkgs.runCommand "check-rust-builder-unit" { } ''touch "$out"'';
+  # Runs the dependency derivation's preInstall on build-script output in both
+  # Cargo layouts: before 1.100 (`build/<pkg>-<hash>/output`) and from 1.100
+  # (`build/<pkg>/<hash>/run/stdout`). Log lines go, directives and mtimes stay,
+  # and files the build script wrote into OUT_DIR are left alone.
+  rustBuilderBuildScriptOutput =
+    pkgs.runCommand "check-rust-builder-build-script-output"
+      { preInstallHook = binary.cargoArtifacts.preInstall; }
+      ''
+        build=target/x86_64-unknown-linux-musl/release/build
+        log=$'configure: log\ncargo:rustc-link-lib=static=jemalloc\nCC src/a.c\n  cargo::rerun-if-changed=x\n'
+        directives=$'cargo:rustc-link-lib=static=jemalloc\n  cargo::rerun-if-changed=x\n'
+        for f in old-abc/output new/0123/run/stdout; do
+          mkdir -p "$build/$(dirname "$f")"
+          printf '%s' "$log" > "$build/$f"
+          touch -d @1000000000 "$build/$f"
+        done
+        for f in old-abc/out/output new/0123/out/output new/0123/out/build/x/output new/0123/run/stderr; do
+          mkdir -p "$build/$(dirname "$f")"
+          printf '%s' "$log" > "$build/$f"
+        done
+
+        eval "$preInstallHook"
+
+        for f in old-abc/output new/0123/run/stdout; do
+          [[ "$(< "$build/$f")"$'\n' == "$directives" ]] || { echo "not normalized: $f"; cat "$build/$f"; exit 1; }
+          [[ "$(stat -c %Y "$build/$f")" == 1000000000 ]] || { echo "mtime changed: $f"; exit 1; }
+        done
+        for f in old-abc/out/output new/0123/out/output new/0123/out/build/x/output new/0123/run/stderr; do
+          [[ "$(< "$build/$f")"$'\n' == "$log" ]] || { echo "modified: $f"; exit 1; }
+        done
+        touch "$out"
+      '';
 }
 // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
   rustBuilderNativeIntegration = nativePackage true;
