@@ -306,23 +306,29 @@ let
     '';
   };
 
-  # Cargo saves each build script's stdout in `build/<pkg>-<hash>/output` and
-  # reads only its `cargo:` / `cargo::` directive lines back when it reuses the
-  # build. Everything else is log text, and some build scripts make it
-  # nondeterministic: tikv-jemalloc-sys runs jemalloc's configure and a
-  # parallel make whose lines arrive in a different order on every run. That
-  # alone made the dependency artifacts differ between otherwise identical
-  # builds. Keep only the directives, in their original order, and keep the
-  # file's mtime, which Cargo compares against rerun-if-changed inputs.
+  # Cargo saves each build script's stdout and reads only its `cargo:` /
+  # `cargo::` directive lines back when it reuses the build. Everything else is
+  # log text, and some build scripts make it nondeterministic: tikv-jemalloc-sys
+  # runs jemalloc's configure and a parallel make whose lines arrive in a
+  # different order on every run. That alone made the dependency artifacts
+  # differ between otherwise identical builds. Keep only the directives, in
+  # their original order, and keep the file's mtime, which Cargo compares
+  # against rerun-if-changed inputs.
+  #
+  # Cargo 1.100 moved the file from `build/<pkg>-<hash>/output` to
+  # `build/<pkg>/<hash>/run/stdout`, and OUT_DIR from `build/<pkg>-<hash>/out`
+  # to `build/<pkg>/<hash>/out`. Both layouts are handled, so toolchains on
+  # either side of the change get the same result.
   #
   # find skips every build script's `out/` directory, so a generated file is
-  # never touched, even one at a path like `out/build/x/output`. Cargo trims
-  # each line before matching, so indented directives count. `-a` stops grep
-  # from treating the file as binary and dropping directives after a NUL byte.
+  # never touched, even one named `output` or at a path like
+  # `out/build/x/output`. Cargo trims each line before matching, so indented
+  # directives count. `-a` stops grep from treating the file as binary and
+  # dropping directives after a NUL byte.
   normalizeBuildScriptOutputHook = ''
     find "''${CARGO_TARGET_DIR:-target}" -regextype posix-extended \
-      \( -type d -regex '.*/build/[^/]+/out' -prune \) \
-      -o \( -type f -regex '.*/build/[^/]+/output' -print0 \) \
+      \( -type d -regex '.*/build/[^/]+(/[^/]+)?/out' -prune \) \
+      -o \( -type f -regex '.*/build/[^/]+/(output|[^/]+/run/stdout)' -print0 \) \
       | while IFS= read -r -d "" f; do
           grep -a -E '^[[:space:]]*cargo::?' "$f" > "$f.directives" || true
           touch -r "$f" "$f.directives"
